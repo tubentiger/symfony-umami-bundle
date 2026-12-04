@@ -1,0 +1,115 @@
+# Umami-Bundle für Symfony
+
+Zählt Seitenaufrufe auf dem Server und meldet sie an eine selbst betriebene [Umami](https://umami.is)-Instanz. Im Browser läuft dafür kein Skript, es wird kein Cookie gesetzt und nichts auf dem Gerät gespeichert oder ausgelesen.
+
+## So funktioniert es
+
+Nachdem die Antwort gesendet ist (`kernel.terminate`), meldet `UmamiZaehler` den Aufruf per `POST /api/send` an Umami, im selben Format wie das Umami-Skript. Übermittelt werden:
+
+- Adresse und Seitentitel (aus `<title>`),
+- Referrer, erste Sprache aus `Accept-Language` und User-Agent,
+- die IP-Adresse gekürzt: IPv4 auf /24 (`203.0.113.77` → `203.0.113.0`), IPv6 auf /48.
+
+Gezählt wird nur, was nach einem Menschen im Browser aussieht:
+
+- `GET`, Status 2xx, `Content-Type: text/html`, Pfad beginnt nicht mit `/_` (Profiler, Debug-Toolbar),
+- kein Vorab-Laden (`Sec-Purpose`, `X-Sec-Purpose` oder `Purpose` mit `prefetch`/`prerender`),
+- kein offensichtlicher Bot (User-Agent); den Rest filtert Umami selbst,
+- Fetch-Metadaten, die jeder aktuelle Browser selbst setzt: `Sec-Fetch-Mode: navigate` oder `Sec-Fetch-Site: same-origin`, dazu `Accept-Language`. Bots mit gefälschter Browser-Kennung senden diese Header meist nicht.
+
+Do Not Track (`DNT: 1`) und Global Privacy Control (`Sec-GPC: 1`) gelten als Widerspruch: Solche Aufrufe werden nicht gemeldet.
+
+Antwortet Umami nicht innerhalb von 2 Sekunden oder mit einem Fehler, schreibt das Bundle eine Warnung ins Log und pausiert die Zählung für 60 Sekunden (in `cache.app`), damit ein Ausfall von Umami keine PHP-Worker blockiert. Unter PHP-FPM ist die Seite zu diesem Zeitpunkt schon beim Besucher; bei anderen Laufzeiten kann die Meldung die Antwort um höchstens diese 2 Sekunden verzögern.
+
+## Voraussetzungen
+
+- PHP 8.4 oder neuer, Symfony 7.4 oder 8 mit FrameworkBundle (das Bundle nutzt die Dienste `http_client`, `cache.app` und `logger`)
+- eine Umami-Instanz mit der Schnittstelle `POST /api/send`. Gekürzte IP und User-Agent stehen in den Nutzdaten; den User-Agent sendet das Bundle zusätzlich als Header, weil ältere Umami-Versionen ihn nur dort lesen.
+- Läuft die Anwendung hinter einem Reverse Proxy, muss `framework.trusted_proxies` gesetzt sein. Sonst sieht Symfony die Adresse des Proxys statt der des Besuchers.
+- Seiten sollten nicht öffentlich gecacht werden (z. B. `Cache-Control: no-cache, private`, der Symfony-Standard). Liefert ein Browser- oder Proxy-Cache die Seite aus, kommt der Aufruf nicht beim Server an und wird nicht gezählt.
+
+## Installation
+
+Das Paket steht nicht auf Packagist. Trag das Repository in die `composer.json` der Anwendung ein:
+
+```json
+"repositories": [
+    { "type": "vcs", "url": "https://github.com/tubentiger/symfony-umami-bundle" }
+]
+```
+
+```bash
+composer require tubentiger/umami-bundle
+```
+
+Mit Symfony Flex wird das Bundle automatisch in `config/bundles.php` eingetragen, sonst von Hand:
+
+```php
+Tubentiger\UmamiBundle\UmamiBundle::class => ['all' => true],
+```
+
+## Konfiguration
+
+Ohne weitere Konfiguration liest das Bundle zwei Umgebungsvariablen:
+
+```dotenv
+UMAMI_URL=https://umami.example.org
+UMAMI_WEBSITE_ID=00000000-0000-0000-0000-000000000000
+```
+
+Fehlt eine davon oder ist sie leer, ist die Zählung aus, etwa lokal und in Tests. Andere Namen oder feste Werte gehen über `config/packages/umami.yaml`:
+
+```yaml
+umami:
+    url: '%env(STATISTIK_URL)%'
+    website_id: '%env(STATISTIK_WEBSITE_ID)%'
+```
+
+Die Warnungen bei einem Fehler haben das Level `warning`. Die übliche Monolog-Konfiguration für `prod` (`fingers_crossed` mit `action_level: error`) gibt sie nicht aus; ob Aufrufe ankommen, zeigt dann nur Umami selbst, z. B. unter „Realtime“.
+
+## Ereignisse
+
+Statt des Seitenaufrufs kann ein Controller ein benanntes Ereignis melden, etwa den Klick auf einen Ausgangslink, der über eine eigene Weiterleitung läuft:
+
+```php
+use Tubentiger\UmamiBundle\UmamiZaehler;
+
+public function weiter(Request $request): Response
+{
+    UmamiZaehler::ereignisAnmelden($request, 'Ausgangslink', ['ziel' => 'beispiel']);
+
+    return $this->redirect('https://example.org/');
+}
+```
+
+Ereignisse werden auch bei Weiterleitungen gemeldet (Status unter 400), sonst gelten dieselben Regeln wie für Seitenaufrufe. In Umami erscheinen sie unter „Events“ mit ihren Eigenschaften.
+
+## Widerspruchssignal
+
+`Widerspruchssignal::liegtVor($request)` ist öffentlich, damit die Anwendung dasselbe Signal auch an anderer Stelle beachten kann, zum Beispiel als Twig-Funktion:
+
+```php
+use Tubentiger\UmamiBundle\Widerspruchssignal;
+
+new TwigFunction('statistik_widerspruch', Widerspruchssignal::liegtVor(...));
+```
+
+## Datenschutz
+
+Das Bundle übernimmt die Technik, nicht die Datenschutzerklärung. Beschreib dort, was übermittelt wird (siehe oben), wie lange Umami die Daten aufbewahrt und wie Besucher widersprechen können. Rechtsgrundlage und Wortlaut legst du selbst fest; dieses README ist keine Rechtsberatung.
+
+## Entwicklung
+
+Lokal braucht es nur Docker; alle Befehle laufen in einem Wegwerf-Container mit dem offiziellen Composer-Image.
+
+```bash
+make install   # Abhängigkeiten
+make check     # composer validate, audit, CS-Fixer, PHPStan (Level 8), Tests
+make cs-fix    # Code-Stil anwenden
+```
+
+Die Tests prüfen den Zähler direkt (`tests/Unit`) und das Bundle in einem kleinen Kernel mit Attrappe statt Umami (`tests/Integration`).
+
+## Lizenz
+
+MIT, siehe [LICENSE](LICENSE).

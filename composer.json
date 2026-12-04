@@ -1,0 +1,39 @@
+{
+    "name": "tubentiger/umami-bundle",
+    "description": "Serverseitige Reichweitenmessung mit Umami für Symfony: meldet Seitenaufrufe nach dem Absenden der Antwort, ohne Skript und ohne Cookie im Browser",
+    "type": "symfony-bundle",
+    "license": "MIT",
+    "keywords": ["symfony", "bundle", "umami", "analytics", "privacy", "server-side", "dsgvo"],
+    "require": {
+        "php": ">=8.4",
+        "psr/cache": "^3.0",
+        "psr/log": "^3.0",
+        "symfony/config": "^7.4 || ^8.0",
+        "symfony/dependency-injection": "^7.4 || ^8.0",
+        "symfony/framework-bundle": "^7.4 || ^8.0",
+        "symfony/http-client": "^7.4 || ^8.0",
+        "symfony/http-foundation": "^7.4 || ^8.0",
+        "symfony/http-kernel": "^7.4 || ^8.0"
+    },
+    "require-dev": {
+        "friendsofphp/php-cs-fixer": "^3.95",
+        "pestphp/pest": "^4.7",
+        "phpstan/phpstan": "^2.4"
+    },
+    "autoload": {
+        "psr-4": {
+            "Tubentiger\\UmamiBundle\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Tubentiger\\UmamiBundle\\Tests\\": "tests/"
+        }
+    },
+    "config": {
+        "allow-plugins": {
+            "pestphp/pest-plugin": true
+        },
+        "sort-packages": true
+    }
+}

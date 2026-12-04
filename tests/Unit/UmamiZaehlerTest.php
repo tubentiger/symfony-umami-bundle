@@ -1,0 +1,253 @@
+<?php
+
+declare(strict_types=1);
+
+use Psr\Log\AbstractLogger;
+use Symfony\Component\Cache\Adapter\ArrayAdapter;
+use Symfony\Component\HttpClient\Exception\TransportException;
+use Symfony\Component\HttpClient\MockHttpClient;
+use Symfony\Component\HttpClient\Response\MockResponse;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpKernel\Event\TerminateEvent;
+use Symfony\Component\HttpKernel\HttpKernelInterface;
+use Tubentiger\UmamiBundle\EventListener\SeitenaufrufListener;
+use Tubentiger\UmamiBundle\UmamiZaehler;
+
+const BROWSER = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
+
+/** Logger, der Warnungen für die Prüfung sammelt */
+function sammelLogger(): AbstractLogger
+{
+    return new class extends AbstractLogger {
+        /** @var list<string> */
+        public array $meldungen = [];
+
+        public function log($level, string|Stringable $message, array $context = []): void
+        {
+            $this->meldungen[] = $level.': '.$message;
+        }
+    };
+}
+
+function seitenaufruf(string $pfad = '/preise?quelle=test', array $server = [], string $methode = 'GET'): Request
+{
+    return Request::create('https://example.org'.$pfad, $methode, server: [
+        'REMOTE_ADDR' => '203.0.113.77',
+        'HTTP_USER_AGENT' => BROWSER,
+        'HTTP_ACCEPT_LANGUAGE' => 'de-DE,de;q=0.9,en;q=0.8',
+        'HTTP_REFERER' => 'https://www.google.de/',
+        // Wie ein Browser beim Öffnen einer Seite (Fetch-Metadaten setzt der Browser selbst)
+        'HTTP_SEC_FETCH_MODE' => 'navigate',
+        'HTTP_SEC_FETCH_SITE' => 'cross-site',
+        ...$server,
+    ]);
+}
+
+function htmlSeite(int $status = 200, string $contentType = 'text/html; charset=UTF-8'): Response
+{
+    return new Response('<html><head><title>Preise &amp; Tarife | example.org</title></head><body></body></html>', $status, ['Content-Type' => $contentType]);
+}
+
+beforeEach(function () {
+    $this->anfragen = [];
+    $this->antwort = new MockResponse('{"cache":"x"}', ['http_code' => 200]);
+    $this->logger = sammelLogger();
+    $this->cache = new ArrayAdapter();
+    $this->zaehler = fn (string $url = 'https://umami.example/', string $website = '00000000-0000-0000-0000-000000000000') => new UmamiZaehler(
+        new MockHttpClient(function (string $methode, string $url, array $optionen) {
+            $this->anfragen[] = ['methode' => $methode, 'url' => $url, 'optionen' => $optionen];
+
+            return $this->antwort;
+        }),
+        $this->logger,
+        $this->cache,
+        $url,
+        $website,
+    );
+});
+
+test('meldet einen HTML-Seitenaufruf mit gekürzter IP im Format des Umami-Skripts', function () {
+    ($this->zaehler)()->melde(seitenaufruf(), htmlSeite());
+
+    expect($this->anfragen)->toHaveCount(1);
+    $anfrage = $this->anfragen[0];
+
+    expect($anfrage['methode'])->toBe('POST')
+        ->and($anfrage['url'])->toBe('https://umami.example/api/send')
+        ->and(json_decode($anfrage['optionen']['body'], true))->toBe([
+            'type' => 'event',
+            'payload' => [
+                'website' => '00000000-0000-0000-0000-000000000000',
+                'hostname' => 'example.org',
+                'url' => '/preise?quelle=test',
+                'referrer' => 'https://www.google.de/',
+                'language' => 'de-DE',
+                'title' => 'Preise & Tarife | example.org',
+                'ip' => '203.0.113.0',
+                'userAgent' => BROWSER,
+            ],
+        ])
+        ->and($anfrage['optionen']['normalized_headers']['user-agent'][0])->toBe('User-Agent: '.BROWSER)
+        ->and($this->logger->meldungen)->toBe([]);
+});
+
+test('kürzt IPv6 auf /48 und lässt leere Angaben weg', function () {
+    $request = seitenaufruf('/', ['REMOTE_ADDR' => '2001:db8:abcd:12:3456::1', 'HTTP_REFERER' => '', 'HTTP_ACCEPT_LANGUAGE' => '']);
+    $payload = ($this->zaehler)()->nutzdaten($request, new Response('<p>ohne Titel</p>', 200, ['Content-Type' => 'text/html']))['payload'];
+
+    expect($payload['ip'])->toBe('2001:db8:abcd::')
+        ->and($payload)->not->toHaveKeys(['referrer', 'language', 'title']);
+});
+
+test('zählt keine Vorab-Ladevorgänge, Bots, Weiterleitungen, Fehlerseiten oder Nicht-HTML', function (Request $request, Response $response) {
+    ($this->zaehler)()->melde($request, $response);
+
+    expect($this->anfragen)->toBe([]);
+})->with([
+    'Prefetch (X-Sec-Purpose)' => fn () => [seitenaufruf('/', ['HTTP_X_SEC_PURPOSE' => 'prefetch']), htmlSeite()],
+    'Browser-Prefetch' => fn () => [seitenaufruf('/', ['HTTP_SEC_PURPOSE' => 'prefetch;anonymous-client-ip']), htmlSeite()],
+    'Prerender' => fn () => [seitenaufruf('/', ['HTTP_SEC_PURPOSE' => 'prefetch;prerender']), htmlSeite()],
+    'Purpose-Header' => fn () => [seitenaufruf('/', ['HTTP_PURPOSE' => 'prefetch']), htmlSeite()],
+    'Googlebot' => fn () => [seitenaufruf('/', ['HTTP_USER_AGENT' => 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)']), htmlSeite()],
+    'curl' => fn () => [seitenaufruf('/', ['HTTP_USER_AGENT' => 'curl/8.7.1']), htmlSeite()],
+    'ohne User-Agent' => fn () => [seitenaufruf('/', ['HTTP_USER_AGENT' => '']), htmlSeite()],
+    'HEAD' => fn () => [seitenaufruf('/', [], 'HEAD'), htmlSeite()],
+    'Weiterleitung' => fn () => [seitenaufruf('/preise/'), htmlSeite(301)],
+    'Fehlerseite (404)' => fn () => [seitenaufruf('/wp-login.php'), htmlSeite(404)],
+    'XML' => fn () => [seitenaufruf('/sitemap.xml'), htmlSeite(200, 'application/xml')],
+    'Text' => fn () => [seitenaufruf('/robots.txt'), htmlSeite(200, 'text/plain; charset=UTF-8')],
+    'Debug-Toolbar' => fn () => [seitenaufruf('/_wdt/abc123'), htmlSeite()],
+]);
+
+test('ohne Konfiguration wird nichts gemeldet', function (string $url, string $website) {
+    $zaehler = ($this->zaehler)($url, $website);
+    $zaehler->melde(seitenaufruf(), htmlSeite());
+
+    expect($zaehler->istAktiv())->toBeFalse()
+        ->and($this->anfragen)->toBe([]);
+})->with([
+    'ohne Website-ID' => ['https://umami.example', ''],
+    'ohne URL' => ['', '00000000-0000-0000-0000-000000000000'],
+]);
+
+test('lehnt Umami die Meldung ab, wird nur gewarnt', function () {
+    $this->antwort = new MockResponse('{"message":"Website not found."}', ['http_code' => 400]);
+
+    ($this->zaehler)()->melde(seitenaufruf(), htmlSeite());
+
+    expect($this->logger->meldungen)->toBe(['warning: Umami hat den Seitenaufruf nicht angenommen.']);
+});
+
+test('ist Umami nicht erreichbar, wird nur gewarnt', function () {
+    $zaehler = new UmamiZaehler(
+        new MockHttpClient(static fn () => throw new TransportException('Connection timed out')),
+        $this->logger,
+        $this->cache,
+        'https://umami.example',
+        '00000000-0000-0000-0000-000000000000',
+    );
+
+    $zaehler->melde(seitenaufruf(), htmlSeite());
+
+    expect($this->logger->meldungen)->toBe(['warning: Seitenaufruf konnte nicht an Umami gemeldet werden.']);
+});
+
+test('nach einem Fehler pausiert die Zählung, damit ein Umami-Ausfall keine Worker blockiert', function () {
+    $this->antwort = new MockResponse('', ['http_code' => 502]);
+    $zaehler = ($this->zaehler)();
+
+    $zaehler->melde(seitenaufruf(), htmlSeite());
+    $zaehler->melde(seitenaufruf('/impressum'), htmlSeite());
+
+    expect($this->anfragen)->toHaveCount(1)
+        ->and($this->logger->meldungen)->toHaveCount(1);
+
+    $this->cache->clear();
+    $this->antwort = new MockResponse('{}', ['http_code' => 200]);
+    $zaehler->melde(seitenaufruf('/impressum'), htmlSeite());
+
+    expect($this->anfragen)->toHaveCount(2);
+});
+
+test('der Listener meldet die beendete Anfrage', function () {
+    $request = seitenaufruf();
+    $kernel = $this->createStub(HttpKernelInterface::class);
+
+    (new SeitenaufrufListener(($this->zaehler)()))(new TerminateEvent($kernel, $request, htmlSeite()));
+
+    expect($this->anfragen)->toHaveCount(1);
+});
+
+test('meldet ein angemeldetes Ereignis bei einer Weiterleitung, mit Name und Eigenschaften statt Seitentitel', function () {
+    $request = seitenaufruf('/weiter/beispiel?von=ergebnis', ['HTTP_REFERER' => '']);
+    UmamiZaehler::ereignisAnmelden($request, 'Ausgangslink', ['ziel' => 'beispiel', 'seite' => 'ergebnis']);
+
+    ($this->zaehler)()->melde($request, new Response('', 302, ['Location' => 'https://ziel.example']));
+
+    expect($this->anfragen)->toHaveCount(1)
+        ->and(json_decode($this->anfragen[0]['optionen']['body'], true))->toBe([
+            'type' => 'event',
+            'payload' => [
+                'website' => '00000000-0000-0000-0000-000000000000',
+                'hostname' => 'example.org',
+                'url' => '/weiter/beispiel?von=ergebnis',
+                'language' => 'de-DE',
+                'ip' => '203.0.113.0',
+                'userAgent' => BROWSER,
+                'name' => 'Ausgangslink',
+                'data' => ['ziel' => 'beispiel', 'seite' => 'ergebnis'],
+            ],
+        ]);
+});
+
+test('meldet Ereignisse nicht für Bots, Vorab-Laden oder Fehlerantworten', function (array $server, int $status) {
+    $request = seitenaufruf('/weiter/beispiel', $server);
+    UmamiZaehler::ereignisAnmelden($request, 'Ausgangslink');
+
+    ($this->zaehler)()->melde($request, new Response('', $status));
+
+    expect($this->anfragen)->toBe([]);
+})->with([
+    'Bot' => [['HTTP_USER_AGENT' => 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)'], 302],
+    'Prefetch' => [['HTTP_SEC_PURPOSE' => 'prefetch'], 302],
+    'Fehler' => [[], 404],
+]);
+
+test('eine Weiterleitung ohne angemeldetes Ereignis zählt weiterhin nicht', function () {
+    ($this->zaehler)()->melde(seitenaufruf('/kontakt/'), new Response('', 301, ['Location' => '/kontakt']));
+
+    expect($this->anfragen)->toBe([]);
+});
+
+test('meldet bei Do-Not-Track oder GPC weder Seitenaufrufe noch Ereignisse', function (string $header) {
+    ($this->zaehler)()->melde(seitenaufruf('/kontakt', [$header => '1']), htmlSeite());
+
+    $klick = seitenaufruf('/weiter/beispiel', [$header => '1']);
+    UmamiZaehler::ereignisAnmelden($klick, 'Ausgangslink');
+    ($this->zaehler)()->melde($klick, new Response('', 302));
+
+    expect($this->anfragen)->toBe([]);
+})->with(['HTTP_DNT', 'HTTP_SEC_GPC']);
+
+test('zählt nur Abrufe, die nach Browser aussehen: Navigation oder Abruf von der eigenen Seite, mit Sprachangabe', function (array $server, bool $gezaehlt) {
+    ($this->zaehler)()->melde(seitenaufruf('/artikel/beispiel', $server), htmlSeite());
+
+    expect($this->anfragen)->toHaveCount($gezaehlt ? 1 : 0);
+})->with([
+    'Navigation von Google' => [[], true],
+    'Link auf der eigenen Seite' => [['HTTP_SEC_FETCH_SITE' => 'same-origin'], true],
+    'Abruf per fetch von der eigenen Seite' => [['HTTP_SEC_FETCH_MODE' => 'cors', 'HTTP_SEC_FETCH_SITE' => 'same-origin'], true],
+    'Scraper mit Browser-Kennung, ohne Fetch-Metadaten' => [['HTTP_SEC_FETCH_MODE' => '', 'HTTP_SEC_FETCH_SITE' => ''], false],
+    'Abruf per fetch von fremder Seite' => [['HTTP_SEC_FETCH_MODE' => 'cors', 'HTTP_SEC_FETCH_SITE' => 'cross-site'], false],
+    'ohne Sprachangabe' => [['HTTP_ACCEPT_LANGUAGE' => ''], false],
+]);
+
+test('auch Klick-Ereignisse zählen nur bei Navigation im Browser', function () {
+    $klick = seitenaufruf('/weiter/beispiel', ['HTTP_SEC_FETCH_MODE' => '', 'HTTP_SEC_FETCH_SITE' => '']);
+    UmamiZaehler::ereignisAnmelden($klick, 'Ausgangslink');
+
+    ($this->zaehler)()->melde($klick, new Response('', 302));
+
+    expect($this->anfragen)->toBe([]);
+});

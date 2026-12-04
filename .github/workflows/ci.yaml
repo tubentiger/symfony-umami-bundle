@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: PHP ${{ matrix.php }}, Symfony ${{ matrix.symfony }}
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - php: '8.4'
+            symfony: '7.4.*'
+          - php: '8.5'
+            symfony: '7.4.*'
+          - php: '8.5'
+            symfony: '8.*'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@44454db4f0199b8b9685a5d763dc37cbf79108e1 # v2
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+          tools: flex
+
+      - name: Validate composer.json
+        run: composer validate --strict
+
+      # Symfony Flex (global) hält alle symfony/*-Pakete auf der Version aus der Matrix
+      - name: Install dependencies
+        env:
+          SYMFONY_REQUIRE: ${{ matrix.symfony }}
+        run: composer update --no-interaction --prefer-dist --no-progress
+
+      # Ohne wirksames Flex liefen sonst alle Jobs still mit der neuesten Symfony-Version
+      - name: Check Symfony version
+        run: |
+          version=$(composer show symfony/framework-bundle --format=json | jq -r '.versions[0]')
+          echo "symfony/framework-bundle ${version}, erwartet ${{ matrix.symfony }}"
+          case "${version#v}" in
+            ${{ matrix.symfony }}) ;;
+            *) echo "::error::Installiert ist ${version}, erwartet ${{ matrix.symfony }}"; exit 1 ;;
+          esac
+
+      - name: Security Audit
+        run: composer audit
+
+      - name: PHP CS Fixer
+        run: vendor/bin/php-cs-fixer fix --dry-run --diff
+
+      - name: PHPStan
+        run: vendor/bin/phpstan analyse --no-progress
+
+      - name: Tests
+        run: vendor/bin/pest --colors=never
