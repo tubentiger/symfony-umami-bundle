@@ -117,6 +117,7 @@ test('zählt keine Vorab-Ladevorgänge, Bots, Weiterleitungen, Fehlerseiten oder
     'Fehlerseite (404)' => fn () => [seitenaufruf('/wp-login.php'), htmlSeite(404)],
     'XML' => fn () => [seitenaufruf('/sitemap.xml'), htmlSeite(200, 'application/xml')],
     'Text' => fn () => [seitenaufruf('/robots.txt'), htmlSeite(200, 'text/plain; charset=UTF-8')],
+    'Bild' => fn () => [seitenaufruf('/bilder/vorschau.png'), htmlSeite(200, 'image/png')],
     'Debug-Toolbar' => fn () => [seitenaufruf('/_wdt/abc123'), htmlSeite()],
 ]);
 
@@ -238,6 +239,7 @@ test('zählt nur Abrufe, die nach Browser aussehen: Navigation oder Abruf von de
     'Navigation von Google' => [[], true],
     'Link auf der eigenen Seite' => [['HTTP_SEC_FETCH_SITE' => 'same-origin'], true],
     'Abruf per fetch von der eigenen Seite' => [['HTTP_SEC_FETCH_MODE' => 'cors', 'HTTP_SEC_FETCH_SITE' => 'same-origin'], true],
+    'Turbo-Frame von der eigenen Seite' => [['HTTP_SEC_FETCH_MODE' => 'cors', 'HTTP_SEC_FETCH_SITE' => 'same-origin', 'HTTP_TURBO_FRAME' => 'ergebnis'], true],
     'Scraper mit Browser-Kennung, ohne Fetch-Metadaten' => [['HTTP_SEC_FETCH_MODE' => '', 'HTTP_SEC_FETCH_SITE' => ''], false],
     'Abruf per fetch von fremder Seite' => [['HTTP_SEC_FETCH_MODE' => 'cors', 'HTTP_SEC_FETCH_SITE' => 'cross-site'], false],
     'ohne Sprachangabe' => [['HTTP_ACCEPT_LANGUAGE' => ''], false],
