@@ -11,9 +11,9 @@ use Tubentiger\UmamiBundle\Tests\Fixtures\UmamiAttrappe;
 use Tubentiger\UmamiBundle\UmamiZaehler;
 
 /** Aufruf von /seite, wie ihn ein Browser beim Öffnen einer Seite schickt */
-function browserAufruf(): Request
+function browserAufruf(string $query = ''): Request
 {
-    return Request::create('https://example.org/seite', server: [
+    return Request::create('https://example.org/seite'.$query, server: [
         'REMOTE_ADDR' => '203.0.113.77',
         'HTTP_USER_AGENT' => 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36',
         'HTTP_ACCEPT_LANGUAGE' => 'de-DE,de;q=0.9',
@@ -126,4 +126,28 @@ test('auch über den Kernel zählt ein Aufruf mit Do Not Track nicht', function 
 
     expect($ergebnis['status'])->toBe(200)
         ->and($ergebnis['anfragen'])->toBe([]);
+});
+
+test('ohne eigene Liste bleiben nur die Kampagnen-Parameter in der Adresse', function () {
+    umgebungSetzen('https://umami.example.org', 'website-aus-der-umgebung');
+
+    $ergebnis = aufrufen(new TestKernel(), browserAufruf('?utm_source=newsletter&email=a%40example.org'));
+
+    expect($ergebnis['anfragen'][0]['nutzdaten']['payload']['url'])->toBe('/seite?utm_source=newsletter');
+});
+
+test('„umami.query_parameters“ legt fest, welche Query-Parameter übermittelt werden', function () {
+    $kernel = new TestKernel(['url' => 'https://umami.example.org', 'website_id' => 'website', 'query_parameters' => ['seite']]);
+
+    $ergebnis = aufrufen($kernel, browserAufruf('?seite=2&utm_source=newsletter&token=geheim'));
+
+    expect($ergebnis['anfragen'][0]['nutzdaten']['payload']['url'])->toBe('/seite?seite=2');
+});
+
+test('eine leere Liste in „umami.query_parameters“ entfernt den Query-String ganz', function () {
+    $kernel = new TestKernel(['url' => 'https://umami.example.org', 'website_id' => 'website', 'query_parameters' => []]);
+
+    $ergebnis = aufrufen($kernel, browserAufruf('?utm_source=newsletter&seite=2'));
+
+    expect($ergebnis['anfragen'][0]['nutzdaten']['payload']['url'])->toBe('/seite');
 });

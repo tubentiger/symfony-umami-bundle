@@ -80,7 +80,7 @@ test('meldet einen HTML-Seitenaufruf mit gekürzter IP im Format des Umami-Skrip
             'payload' => [
                 'website' => '00000000-0000-0000-0000-000000000000',
                 'hostname' => 'example.org',
-                'url' => '/preise?quelle=test',
+                'url' => '/preise',
                 'referrer' => 'https://www.google.de/',
                 'language' => 'de-DE',
                 'title' => 'Preise & Tarife | example.org',
@@ -132,12 +132,16 @@ test('ohne Konfiguration wird nichts gemeldet', function (string $url, string $w
     'ohne URL' => ['', '00000000-0000-0000-0000-000000000000'],
 ]);
 
-test('lehnt Umami die Meldung ab, wird nur gewarnt', function () {
-    $this->antwort = new MockResponse('{"message":"Website not found."}', ['http_code' => 400]);
+test('lehnt Umami eine einzelne Meldung ab, wird gedrosselt gewarnt, aber nicht pausiert', function () {
+    $this->antwort = new MockResponse('{"error":{"message":"Bad request"}}', ['http_code' => 400]);
+    $zaehler = ($this->zaehler)();
 
-    ($this->zaehler)()->melde(seitenaufruf(), htmlSeite());
+    // Etwa ein Referrer, den PHP als Adresse annimmt, Umami (WHATWG-URL) aber nicht
+    $zaehler->melde(seitenaufruf('/', ['HTTP_REFERER' => 'http://1.2.3.999/']), htmlSeite());
+    $zaehler->melde(seitenaufruf('/impressum'), htmlSeite());
 
-    expect($this->logger->meldungen)->toBe(['warning: Umami hat den Seitenaufruf nicht angenommen.']);
+    expect($this->anfragen)->toHaveCount(2)
+        ->and($this->logger->meldungen)->toBe(['warning: Umami hat den Seitenaufruf nicht angenommen.']);
 });
 
 test('ist Umami nicht erreichbar, wird nur gewarnt', function () {
@@ -154,8 +158,8 @@ test('ist Umami nicht erreichbar, wird nur gewarnt', function () {
     expect($this->logger->meldungen)->toBe(['warning: Seitenaufruf konnte nicht an Umami gemeldet werden.']);
 });
 
-test('nach einem Fehler pausiert die Zählung, damit ein Umami-Ausfall keine Worker blockiert', function () {
-    $this->antwort = new MockResponse('', ['http_code' => 502]);
+test('ist Umami gestört, pausiert die Zählung, damit ein Ausfall keine Worker blockiert', function (MockResponse $antwort) {
+    $this->antwort = $antwort;
     $zaehler = ($this->zaehler)();
 
     $zaehler->melde(seitenaufruf(), htmlSeite());
@@ -169,7 +173,11 @@ test('nach einem Fehler pausiert die Zählung, damit ein Umami-Ausfall keine Wor
     $zaehler->melde(seitenaufruf('/impressum'), htmlSeite());
 
     expect($this->anfragen)->toHaveCount(2);
-});
+})->with([
+    'Serverfehler (502)' => fn () => new MockResponse('', ['http_code' => 502]),
+    'zu viele Anfragen (429)' => fn () => new MockResponse('', ['http_code' => 429]),
+    'Zeitüberschreitung' => fn () => new MockResponse('', ['error' => 'Idle timeout reached']),
+]);
 
 test('der Listener meldet die beendete Anfrage', function () {
     $request = seitenaufruf();
@@ -192,7 +200,7 @@ test('meldet ein angemeldetes Ereignis bei einer Weiterleitung, mit Name und Eig
             'payload' => [
                 'website' => '00000000-0000-0000-0000-000000000000',
                 'hostname' => 'example.org',
-                'url' => '/weiter/beispiel?von=ergebnis',
+                'url' => '/weiter/beispiel',
                 'language' => 'de-DE',
                 'ip' => '203.0.113.0',
                 'userAgent' => BROWSER,
@@ -252,4 +260,60 @@ test('auch Klick-Ereignisse zählen nur bei Navigation im Browser', function () 
     ($this->zaehler)()->melde($klick, new Response('', 302));
 
     expect($this->anfragen)->toBe([]);
+});
+
+test('entfernt aus Adresse und Referrer alle Query-Parameter außer den Kampagnen-Parametern', function () {
+    $request = seitenaufruf('/passwort/neu?token=geheim&utm_source=newsletter&email=a%40example.org&utm_campaign=herbst', [
+        'HTTP_REFERER' => 'https://example.org/suche?q=Max+Mustermann&utm_medium=intern',
+    ]);
+
+    $payload = ($this->zaehler)()->nutzdaten($request, htmlSeite())['payload'];
+
+    expect($payload['url'])->toBe('/passwort/neu?utm_source=newsletter&utm_campaign=herbst')
+        ->and($payload['referrer'])->toBe('https://example.org/suche?utm_medium=intern');
+});
+
+test('ohne erlaubte Parameter fehlt der Query-String ganz', function () {
+    $zaehler = new UmamiZaehler(new MockHttpClient(), $this->logger, $this->cache, 'https://umami.example', 'x', []);
+    $request = seitenaufruf('/artikel?utm_source=newsletter&seite=2', ['HTTP_REFERER' => 'https://www.google.de/?utm_source=x']);
+
+    $payload = $zaehler->nutzdaten($request, htmlSeite())['payload'];
+
+    expect($payload['url'])->toBe('/artikel')
+        ->and($payload['referrer'])->toBe('https://www.google.de/');
+});
+
+test('eigene erlaubte Parameter bleiben erhalten, auch in Ereignissen', function () {
+    $zaehler = new UmamiZaehler(new MockHttpClient(), $this->logger, $this->cache, 'https://umami.example', 'x', ['seite']);
+    $request = seitenaufruf('/weiter/beispiel?seite=2&ziel=https%3A%2F%2Fexample.net%2F%3Fsitzung%3D1');
+
+    expect($zaehler->ereignisNutzdaten($request, 'Ausgangslink', [])['payload']['url'])->toBe('/weiter/beispiel?seite=2');
+});
+
+test('liest den Seitentitel nur aus dem Kopf der Seite, nicht aus SVG-Icons', function (string $html, ?string $titel) {
+    $payload = ($this->zaehler)()->nutzdaten(seitenaufruf(), new Response($html, 200, ['Content-Type' => 'text/html']))['payload'];
+
+    expect($payload['title'] ?? null)->toBe($titel);
+})->with([
+    'title mit Attribut' => ['<html><head><title data-turbo-track="reload">Preise</title></head></html>', 'Preise'],
+    'SVG im Kopf vor dem Titel' => ['<html><head><svg><title>Logo</title></svg><title>Preise</title></head></html>', 'Preise'],
+    'SVG-Icon im Inhalt, kein Titel im Kopf' => ['<html><head></head><body><svg><title>Pfeil</title></svg></body></html>', null],
+    'Fragment mit SVG-Icon' => ['<turbo-frame id="ergebnis"><svg><title>Pfeil</title></svg></turbo-frame>', null],
+    'eigenes Element <title-leiste>' => ['<html><head><title-leiste>Kein Titel</title-leiste></head></html>', null],
+]);
+
+test('ein Fehler bei dieser einen Anfrage dringt nicht nach außen und pausiert nicht', function () {
+    // Vertraut die Anwendung Forwarded und X-Forwarded-For und widersprechen sich beide, wirft getClientIp()
+    Request::setTrustedProxies(['203.0.113.77'], Request::HEADER_FORWARDED | Request::HEADER_X_FORWARDED_FOR);
+
+    try {
+        $zaehler = ($this->zaehler)();
+        $zaehler->melde(seitenaufruf('/', ['HTTP_X_FORWARDED_FOR' => '198.51.100.1', 'HTTP_FORWARDED' => 'for=198.51.100.2']), htmlSeite());
+        $zaehler->melde(seitenaufruf('/impressum'), htmlSeite());
+    } finally {
+        Request::setTrustedProxies([], -1);
+    }
+
+    expect($this->logger->meldungen)->toBe(['warning: Seitenaufruf konnte nicht an Umami gemeldet werden.'])
+        ->and($this->anfragen)->toHaveCount(1);
 });

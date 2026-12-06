@@ -33,11 +33,16 @@ final class UmamiBundle extends AbstractBundle
                     ->info('ID der Website in Umami; leer = Zählung aus')
                     ->defaultValue('%env(string:default::UMAMI_WEBSITE_ID)%')
                 ->end()
+                ->arrayNode('query_parameters')
+                    ->info('Query-Parameter, die in Adresse und Referrer erhalten bleiben; alle anderen werden vor der Übermittlung entfernt')
+                    ->stringPrototype()->end()
+                    ->defaultValue(UmamiZaehler::KAMPAGNEN_PARAMETER)
+                ->end()
             ->end();
     }
 
     /**
-     * @param array{url: string, website_id: string} $config
+     * @param array{url: string, website_id: string, query_parameters: list<string>} $config
      */
     public function loadExtension(array $config, ContainerConfigurator $container, ContainerBuilder $builder): void
     {
@@ -49,6 +54,7 @@ final class UmamiBundle extends AbstractBundle
                     service('cache.app'),
                     $config['url'],
                     $config['website_id'],
+                    $config['query_parameters'],
                 ])
             ->set(SeitenaufrufListener::class)
                 ->args([service(UmamiZaehler::class)])

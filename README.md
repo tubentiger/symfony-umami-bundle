@@ -6,9 +6,11 @@ Zählt Seitenaufrufe auf dem Server und meldet sie an eine selbst betriebene [Um
 
 Nachdem die Antwort gesendet ist (`kernel.terminate`), meldet `UmamiZaehler` den Aufruf per `POST /api/send` an Umami, im selben Format wie das Umami-Skript. Übermittelt werden:
 
-- Adresse und Seitentitel (aus `<title>`),
+- Adresse und Seitentitel (aus `<title>` im Kopf der Seite),
 - Referrer, erste Sprache aus `Accept-Language` und User-Agent,
 - die IP-Adresse gekürzt: IPv4 auf /24 (`203.0.113.77` → `203.0.113.0`), IPv6 auf /48.
+
+Aus Adresse und Referrer entfernt das Bundle alle Query-Parameter, die nicht ausdrücklich erlaubt sind, denn dort stehen oft Tokens (z. B. zum Zurücksetzen des Passworts), E-Mail-Adressen oder Suchbegriffe. Erlaubt sind ohne weitere Konfiguration nur die Kampagnen-Parameter `utm_source`, `utm_medium`, `utm_campaign`, `utm_term` und `utm_content`, die Umami für den UTM-Bericht auswertet: Aus `/passwort/neu?token=geheim&utm_source=newsletter` wird `/passwort/neu?utm_source=newsletter`.
 
 Gezählt wird nur, was nach einem Menschen im Browser aussieht:
 
@@ -19,7 +21,9 @@ Gezählt wird nur, was nach einem Menschen im Browser aussieht:
 
 Do Not Track (`DNT: 1`) und Global Privacy Control (`Sec-GPC: 1`) gelten als Widerspruch: Solche Aufrufe werden nicht gemeldet.
 
-Antwortet Umami nicht innerhalb von 2 Sekunden oder mit einem Fehler, schreibt das Bundle eine Warnung ins Log und pausiert die Zählung für 60 Sekunden (in `cache.app`), damit ein Ausfall von Umami keine PHP-Worker blockiert. Unter PHP-FPM ist die Seite zu diesem Zeitpunkt schon beim Besucher; bei anderen Laufzeiten kann die Meldung die Antwort um höchstens diese 2 Sekunden verzögern.
+Antwortet Umami nicht innerhalb von 2 Sekunden, mit einem Serverfehler (5xx) oder mit 429, schreibt das Bundle eine Warnung ins Log und pausiert die Zählung für 60 Sekunden (in `cache.app`), damit ein Ausfall von Umami keine PHP-Worker blockiert. Unter PHP-FPM ist die Seite zu diesem Zeitpunkt schon beim Besucher; bei anderen Laufzeiten kann die Meldung die Antwort um höchstens diese 2 Sekunden verzögern.
+
+Lehnt Umami dagegen nur eine einzelne Meldung ab (4xx, etwa wegen eines Referrers, den Umami nicht als Adresse akzeptiert), pausiert die Zählung nicht: Sonst könnte eine einzige präparierte Anfrage pro Minute sie dauerhaft abschalten. Die Warnung dazu erscheint höchstens einmal pro Minute, damit z. B. eine falsche Website-ID das Log nicht füllt.
 
 ## Voraussetzungen
 
@@ -65,7 +69,26 @@ umami:
     website_id: '%env(STATISTIK_WEBSITE_ID)%'
 ```
 
+Welche Query-Parameter in Adresse und Referrer erhalten bleiben, legt `query_parameters` fest. Die Liste ersetzt die Vorgabe (`utm_*`); eine leere Liste entfernt den Query-String ganz:
+
+```yaml
+umami:
+    query_parameters: [utm_source, utm_medium, utm_campaign, seite]
+```
+
 Die Warnungen bei einem Fehler haben das Level `warning`. Die übliche Monolog-Konfiguration für `prod` (`fingers_crossed` mit `action_level: error`) gibt sie nicht aus; ob Aufrufe ankommen, zeigt dann nur Umami selbst, z. B. unter „Realtime“.
+
+## Turbo und Vorab-Laden
+
+Vorab-Ladevorgänge zählen nicht, sonst zählte jedes Überfahren eines Links mit der Maus. Das hat eine Kehrseite: Turbo 8 lädt einen Link vorab, sobald die Maus kurz darauf ruht (`X-Sec-Purpose: prefetch`), und verwendet diese Antwort beim Klick wieder, ohne neue Anfrage. Der Seitenwechsel kommt dann nie beim Server an und wird nicht gezählt, bei Mausbedienung also fast keiner.
+
+Damit Seitenwechsel mit Turbo gezählt werden, schalte das Vorab-Laden im Layout ab:
+
+```html
+<meta name="turbo-prefetch" content="false">
+```
+
+Dasselbe gilt für Seiten, die der Browser über [Speculation Rules](https://developer.mozilla.org/docs/Web/API/Speculation_Rules_API) vorab lädt oder vorab rendert: Sieht der Besucher sie danach an, erreicht kein weiterer Aufruf den Server.
 
 ## Ereignisse
 

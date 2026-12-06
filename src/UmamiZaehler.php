@@ -9,6 +9,7 @@ use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpFoundation\IpUtils;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Contracts\HttpClient\Exception\TransportExceptionInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 
 /**
@@ -17,6 +18,8 @@ use Symfony\Contracts\HttpClient\HttpClientInterface;
  * Im Browser läuft dadurch nichts, was nach § 25 TDDDG eine Einwilligung bräuchte. Übermittelt werden die
  * gekürzte IP-Adresse (IPv4 /24, IPv6 /48), User-Agent, Adresse, Referrer, Sprache und Seitentitel; Umami
  * bildet daraus wie beim Skript eine Besucher-ID mit wechselndem Salt und filtert Bots über den User-Agent.
+ * Aus Adresse und Referrer werden alle Query-Parameter entfernt, die nicht ausdrücklich erlaubt sind (Vorgabe:
+ * die Kampagnen-Parameter utm_*), weil dort sonst Tokens, E-Mail-Adressen oder Suchbegriffe an Umami gingen.
  *
  * Statt eines Seitenaufrufs kann ein Controller mit ereignisAnmelden() ein Ereignis melden, etwa den Klick auf
  * einen Ausgangslink, der über eine eigene Weiterleitung läuft. Auch das geschieht nur auf dem Server, ohne Skript
@@ -26,28 +29,44 @@ use Symfony\Contracts\HttpClient\HttpClientInterface;
  *
  * Ohne URL und Website-ID (Vorgabe: UMAMI_URL und UMAMI_WEBSITE_ID) ist die Zählung aus, etwa lokal und in Tests.
  *
- * Schlägt eine Meldung fehl, pausiert die Zählung für PAUSE_SEKUNDEN: Sonst hielte bei einem Umami-Ausfall jeder
- * Seitenaufruf einen PHP-FPM-Worker bis zum Timeout fest (bei wenigen Workern schnell alle), und das Log liefe voll.
+ * Ist Umami nicht erreichbar oder gestört (Zeitüberschreitung, 5xx, 429), pausiert die Zählung für PAUSE_SEKUNDEN:
+ * Sonst hielte bei einem Umami-Ausfall jeder Seitenaufruf einen PHP-FPM-Worker bis zum Timeout fest (bei wenigen
+ * Workern schnell alle), und das Log liefe voll. Lehnt Umami nur eine einzelne Meldung ab (4xx, etwa wegen eines
+ * Referrers, den Umami nicht als Adresse akzeptiert), pausiert sie nicht; sonst könnte eine einzige präparierte
+ * Anfrage pro Minute die Zählung dauerhaft abschalten. Solche Warnungen erscheinen höchstens einmal je PAUSE_SEKUNDEN.
  */
 final class UmamiZaehler
 {
+    /** Kampagnen-Parameter, die Umami für den UTM-Bericht auswertet; enthalten üblicherweise keine personenbezogenen Daten */
+    public const array KAMPAGNEN_PARAMETER = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'];
+
     private const float TIMEOUT_SEKUNDEN = 2.0;
     private const int PAUSE_SEKUNDEN = 60;
     private const string PAUSE_SCHLUESSEL = 'umami_zaehler_pause';
+    private const string WARNUNG_SCHLUESSEL = 'umami_zaehler_warnung';
     private const string EREIGNIS_ATTRIBUT = '_umami_ereignis';
 
     /** Grober Vorfilter, damit offensichtliche Bots gar nicht erst gemeldet werden; den Rest filtert Umami selbst (isbot) */
     private const string BOT_MUSTER = '/bot|crawl|spider|slurp|curl|wget|python|java\/|go-http|httpclient|headless|lighthouse/i';
 
-    /** Header, mit denen Browser (und Turbo) Vorab-Ladevorgänge kennzeichnen; die Seite wird dabei (noch) nicht angesehen */
+    /**
+     * Header, mit denen Browser (und Turbo) Vorab-Ladevorgänge kennzeichnen; die Seite wird dabei (noch) nicht angesehen.
+     *
+     * Turbo 8 verwendet eine beim Überfahren vorab geladene Antwort beim Klick wieder, ohne neue Anfrage; solche
+     * Seitenwechsel kommen nie beim Server an (siehe README, „Turbo und Vorab-Laden“).
+     */
     private const array VORAB_HEADER = ['X-Sec-Purpose', 'Sec-Purpose', 'Purpose'];
 
+    /**
+     * @param list<string> $erlaubteParameter Query-Parameter, die in Adresse und Referrer erhalten bleiben
+     */
     public function __construct(
         private readonly HttpClientInterface $httpClient,
         private readonly LoggerInterface $logger,
         private readonly CacheItemPoolInterface $cache,
         private readonly string $umamiUrl,
         private readonly string $websiteId,
+        private readonly array $erlaubteParameter = self::KAMPAGNEN_PARAMETER,
     ) {
     }
 
@@ -157,8 +176,8 @@ final class UmamiZaehler
         $payload = [
             'website' => $this->websiteId,
             'hostname' => $request->getHost(),
-            'url' => $request->getRequestUri(),
-            'referrer' => self::referrer($request),
+            'url' => $this->ohneFremdeParameter($request->getRequestUri()),
+            'referrer' => $this->referrer($request),
             'language' => self::sprache($request),
             'title' => self::titel($response),
             'ip' => self::gekuerzteIp($request->getClientIp()),
@@ -180,8 +199,8 @@ final class UmamiZaehler
         $payload = array_filter([
             'website' => $this->websiteId,
             'hostname' => $request->getHost(),
-            'url' => $request->getRequestUri(),
-            'referrer' => self::referrer($request),
+            'url' => $this->ohneFremdeParameter($request->getRequestUri()),
+            'referrer' => $this->referrer($request),
             'language' => self::sprache($request),
             'ip' => self::gekuerzteIp($request->getClientIp()),
             'userAgent' => trim((string) $request->headers->get('User-Agent')),
@@ -200,20 +219,20 @@ final class UmamiZaehler
      */
     public function melde(Request $request, Response $response): void
     {
-        if (!$this->istAktiv() || $this->cache->hasItem(self::PAUSE_SCHLUESSEL)) {
-            return;
-        }
-
-        $ereignis = $this->ereignis($request, $response);
-        if (null !== $ereignis) {
-            $nutzdaten = $this->ereignisNutzdaten($request, $ereignis['name'], $ereignis['daten']);
-        } elseif ($this->zaehlt($request, $response)) {
-            $nutzdaten = $this->nutzdaten($request, $response);
-        } else {
-            return;
-        }
-
         try {
+            if (!$this->istAktiv() || $this->cache->hasItem(self::PAUSE_SCHLUESSEL)) {
+                return;
+            }
+
+            $ereignis = $this->ereignis($request, $response);
+            if (null !== $ereignis) {
+                $nutzdaten = $this->ereignisNutzdaten($request, $ereignis['name'], $ereignis['daten']);
+            } elseif ($this->zaehlt($request, $response)) {
+                $nutzdaten = $this->nutzdaten($request, $response);
+            } else {
+                return;
+            }
+
             $antwort = $this->httpClient->request('POST', rtrim($this->umamiUrl, '/').'/api/send', [
                 'json' => $nutzdaten,
                 // Zusätzlich als Header: ältere Umami-Versionen lesen den User-Agent nur von dort
@@ -225,15 +244,21 @@ final class UmamiZaehler
             $status = $antwort->getStatusCode();
 
             if ($status >= 300) {
-                $this->logger->warning('Umami hat den Seitenaufruf nicht angenommen.', [
-                    'status' => $status,
-                    'antwort' => mb_substr($antwort->getContent(false), 0, 200),
-                ]);
-                $this->pausieren();
+                $kontext = ['status' => $status, 'antwort' => mb_substr($antwort->getContent(false), 0, 200)];
+
+                if ($status >= 500 || 429 === $status) {
+                    $this->logger->warning('Umami hat den Seitenaufruf nicht angenommen.', $kontext);
+                    $this->pausieren();
+                } else {
+                    $this->warnenGedrosselt('Umami hat den Seitenaufruf nicht angenommen.', $kontext);
+                }
             }
-        } catch (\Throwable $e) {
+        } catch (TransportExceptionInterface $e) {
             $this->logger->warning('Seitenaufruf konnte nicht an Umami gemeldet werden.', ['fehler' => $e->getMessage()]);
             $this->pausieren();
+        } catch (\Throwable $e) {
+            // Betrifft nur diese Anfrage (etwa widersprüchliche Proxy-Header), deshalb keine Pause
+            $this->warnenGedrosselt('Seitenaufruf konnte nicht an Umami gemeldet werden.', ['fehler' => $e->getMessage()]);
         }
     }
 
@@ -246,6 +271,28 @@ final class UmamiZaehler
         }
     }
 
+    /**
+     * Höchstens eine Warnung je PAUSE_SEKUNDEN, damit z. B. eine falsche Website-ID nicht bei jedem Aufruf ins Log schreibt.
+     *
+     * @param array<string, mixed> $kontext
+     */
+    private function warnenGedrosselt(string $meldung, array $kontext): void
+    {
+        try {
+            $eintrag = $this->cache->getItem(self::WARNUNG_SCHLUESSEL);
+
+            if ($eintrag->isHit()) {
+                return;
+            }
+
+            $this->cache->save($eintrag->set(true)->expiresAfter(self::PAUSE_SEKUNDEN));
+        } catch (\Throwable) {
+            // Ohne Cache wird eben jedes Mal gewarnt
+        }
+
+        $this->logger->warning($meldung, $kontext);
+    }
+
     /** IPv4 auf /24, IPv6 auf /48 gekürzt; ungültige oder fehlende Adressen werden nicht übermittelt */
     private static function gekuerzteIp(?string $ip): ?string
     {
@@ -256,11 +303,27 @@ final class UmamiZaehler
         return IpUtils::anonymize($ip, 1, 10);
     }
 
-    private static function referrer(Request $request): ?string
+    private function referrer(Request $request): ?string
     {
         $referrer = trim((string) $request->headers->get('Referer'));
 
-        return false !== filter_var($referrer, \FILTER_VALIDATE_URL) ? $referrer : null;
+        return false !== filter_var($referrer, \FILTER_VALIDATE_URL) ? $this->ohneFremdeParameter($referrer) : null;
+    }
+
+    /**
+     * Entfernt Fragment und alle Query-Parameter, die nicht erlaubt sind; erlaubte bleiben unverändert in ihrer Reihenfolge.
+     */
+    private function ohneFremdeParameter(string $adresse): string
+    {
+        [$ohneQuery, $query] = array_pad(explode('?', explode('#', $adresse, 2)[0], 2), 2, '');
+
+        $erlaubt = array_filter(
+            explode('&', $query),
+            fn (string $paar): bool => '' !== $paar
+                && \in_array(urldecode(explode('=', $paar, 2)[0]), $this->erlaubteParameter, true),
+        );
+
+        return [] === $erlaubt ? $ohneQuery : $ohneQuery.'?'.implode('&', $erlaubt);
     }
 
     /** Erste Sprache aus Accept-Language im Format des Browsers (de-DE statt de_DE) */
@@ -275,7 +338,15 @@ final class UmamiZaehler
     {
         $inhalt = $response->getContent();
 
-        if (false === $inhalt || 1 !== preg_match('~<title>(.*?)</title>~is', $inhalt, $treffer)) {
+        if (false === $inhalt) {
+            return null;
+        }
+
+        // Nur der Kopf der Seite zählt, ohne SVG: Der <title> eines Icons im Inhalt oder in einem Fragment ist kein Seitentitel
+        $body = stripos($inhalt, '<body');
+        $kopf = (string) preg_replace('~<svg\b.*?</svg>~is', '', false === $body ? $inhalt : substr($inhalt, 0, $body));
+
+        if (1 !== preg_match('~<title(?:\s[^>]*)?>(.*?)</title>~is', $kopf, $treffer)) {
             return null;
         }
 

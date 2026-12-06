@@ -20,7 +20,7 @@ final class TestKernel extends Kernel
     use MicroKernelTrait;
 
     /**
-     * @param array<string, string> $umami Konfiguration unter „umami:“; leer = Vorgaben des Bundles (Umgebungsvariablen)
+     * @param array<string, mixed> $umami Konfiguration unter „umami:“; leer = Vorgaben des Bundles (Umgebungsvariablen)
      */
     public function __construct(private readonly array $umami = [])
     {
