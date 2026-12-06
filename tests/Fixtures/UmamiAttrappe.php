@@ -15,6 +15,9 @@ final class UmamiAttrappe
     /** @var list<array{methode: string, url: string, nutzdaten: mixed}> */
     public array $anfragen = [];
 
+    /** Statuscode, mit dem die Attrappe antwortet */
+    public int $status = 200;
+
     /**
      * @param array<string, mixed> $optionen
      */
@@ -27,6 +30,6 @@ final class UmamiAttrappe
             'nutzdaten' => \is_string($body) ? json_decode($body, true) : null,
         ];
 
-        return new MockResponse('{}', ['http_code' => 200]);
+        return new MockResponse('{}', ['http_code' => $this->status]);
     }
 }

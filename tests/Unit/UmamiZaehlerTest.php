@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Psr\Log\AbstractLogger;
 use Symfony\Component\Cache\Adapter\ArrayAdapter;
+use Symfony\Component\Cache\Adapter\TraceableAdapter;
 use Symfony\Component\HttpClient\Exception\TransportException;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
@@ -251,6 +252,7 @@ test('zählt nur Abrufe, die nach Browser aussehen: Navigation oder Abruf von de
     'Scraper mit Browser-Kennung, ohne Fetch-Metadaten' => [['HTTP_SEC_FETCH_MODE' => '', 'HTTP_SEC_FETCH_SITE' => ''], false],
     'Abruf per fetch von fremder Seite' => [['HTTP_SEC_FETCH_MODE' => 'cors', 'HTTP_SEC_FETCH_SITE' => 'cross-site'], false],
     'ohne Sprachangabe' => [['HTTP_ACCEPT_LANGUAGE' => ''], false],
+    'Smartphone von Cubot (kein Bot)' => [['HTTP_USER_AGENT' => 'Mozilla/5.0 (Linux; Android 10; CUBOT X30) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36'], true],
 ]);
 
 test('auch Klick-Ereignisse zählen nur bei Navigation im Browser', function () {
@@ -315,5 +317,26 @@ test('ein Fehler bei dieser einen Anfrage dringt nicht nach außen und pausiert 
     }
 
     expect($this->logger->meldungen)->toBe(['warning: Seitenaufruf konnte nicht an Umami gemeldet werden.'])
+        ->and($this->anfragen)->toHaveCount(1);
+});
+
+test('Ereignisse übermitteln auch Zahlen und Wahrheitswerte; leere Texte und nicht endliche Zahlen fallen weg', function () {
+    $request = seitenaufruf('/weiter/beispiel');
+    UmamiZaehler::ereignisAnmelden($request, 'Ausgangslink', ['ziel' => 'beispiel', 'position' => 3, 'anteil' => 0.5, 'gesponsert' => false, 'leer' => '', 'kaputt' => NAN]);
+
+    ($this->zaehler)()->melde($request, new Response('', 302));
+
+    expect(json_decode($this->anfragen[0]['optionen']['body'], true)['payload']['data'])
+        ->toBe(['ziel' => 'beispiel', 'position' => 3, 'anteil' => 0.5, 'gesponsert' => false]);
+});
+
+test('der Cache wird nur befragt, wenn die Anfrage überhaupt gemeldet würde', function () {
+    $this->cache = new TraceableAdapter(new ArrayAdapter());
+
+    ($this->zaehler)()->melde(seitenaufruf('/bilder/vorschau.png'), htmlSeite(200, 'image/png'));
+    expect($this->cache->getCalls())->toBe([]);
+
+    ($this->zaehler)()->melde(seitenaufruf(), htmlSeite());
+    expect(array_map(static fn (object $aufruf): string => $aufruf->name, $this->cache->getCalls()))->toBe(['hasItem'])
         ->and($this->anfragen)->toHaveCount(1);
 });

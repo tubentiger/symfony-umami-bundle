@@ -46,8 +46,11 @@ final class UmamiZaehler
     private const string WARNUNG_SCHLUESSEL = 'umami_zaehler_warnung';
     private const string EREIGNIS_ATTRIBUT = '_umami_ereignis';
 
-    /** Grober Vorfilter, damit offensichtliche Bots gar nicht erst gemeldet werden; den Rest filtert Umami selbst (isbot) */
-    private const string BOT_MUSTER = '/bot|crawl|spider|slurp|curl|wget|python|java\/|go-http|httpclient|headless|lighthouse/i';
+    /**
+     * Grober Vorfilter, damit offensichtliche Bots gar nicht erst gemeldet werden; den Rest filtert Umami selbst (isbot).
+     * „bot“ nicht nach „cu“: Smartphones der Marke Cubot nennen sich im User-Agent „CUBOT …“.
+     */
+    private const string BOT_MUSTER = '/(?<!cu)bot|crawl|spider|slurp|curl|wget|python|java\/|go-http|httpclient|headless|lighthouse/i';
 
     /**
      * Header, mit denen Browser (und Turbo) Vorab-Ladevorgänge kennzeichnen; die Seite wird dabei (noch) nicht angesehen.
@@ -73,7 +76,7 @@ final class UmamiZaehler
     /**
      * Meldet für diese Anfrage statt eines Seitenaufrufs ein Ereignis; gesendet wird nach der Antwort (kernel.terminate).
      *
-     * @param array<string, string> $daten Eigenschaften des Ereignisses, in Umami unter „Events“ aufschlüsselbar
+     * @param array<string, string|int|float|bool> $daten Eigenschaften des Ereignisses, in Umami unter „Events“ aufschlüsselbar
      */
     public static function ereignisAnmelden(Request $request, string $name, array $daten = []): void
     {
@@ -111,7 +114,7 @@ final class UmamiZaehler
     /**
      * Ein angemeldetes Ereignis zählt wie ein Seitenaufruf nur bei einem echten Besuch und wenn die Antwort kein Fehler ist.
      *
-     * @return array{name: string, daten: array<string, string>}|null
+     * @return array{name: string, daten: array<string, string|int|float|bool>}|null
      */
     public function ereignis(Request $request, Response $response): ?array
     {
@@ -123,7 +126,7 @@ final class UmamiZaehler
 
         $daten = [];
         foreach (\is_array($ereignis['daten'] ?? null) ? $ereignis['daten'] : [] as $schluessel => $wert) {
-            if (\is_string($schluessel) && \is_string($wert) && '' !== $wert) {
+            if (\is_string($schluessel) && self::istEreigniswert($wert)) {
                 $daten[$schluessel] = $wert;
             }
         }
@@ -135,8 +138,9 @@ final class UmamiZaehler
      * GET eines Browsers: kein Vorab-Laden, kein Bot, kein Do-Not-Track- oder GPC-Signal.
      *
      * Bots mit gefälschter Browser-Kennung (in einem Vergleich mit dem Umami-Skript 12/2026 rund 85 % der Server-Zählung:
-     * kaum Besucher aus Deutschland, fast nur Einzelseiten ohne Herkunft) senden die Fetch-Metadaten-Header nicht, die
-     * jeder aktuelle Browser selbst setzt und die ein Skript nicht fälschen kann. Gezählt wird deshalb nur
+     * kaum Besucher aus Deutschland, fast nur Einzelseiten ohne Herkunft) senden die Fetch-Metadaten-Header meist nicht,
+     * die jeder aktuelle Browser selbst setzt (Skripte im Browser können sie nicht fälschen, ein Bot dagegen beliebige
+     * Header senden; es ist also ein Filter gegen die Masse, kein sicherer Nachweis). Gezählt wird deshalb nur
      * - eine Navigation (Sec-Fetch-Mode: navigate: Link, Eingabe der Adresse, Neuladen) oder
      * - ein Abruf von der eigenen Seite (Sec-Fetch-Site: same-origin, etwa ein Seitenwechsel mit Turbo),
      * jeweils mit Sprachangabe (Accept-Language). Safari sendet die Header seit 16.4 (2023).
@@ -190,9 +194,9 @@ final class UmamiZaehler
     /**
      * Nutzdaten eines benannten Ereignisses (Umami: custom event); ohne Seitentitel, die Adresse ist die der Weiterleitung.
      *
-     * @param array<string, string> $daten
+     * @param array<string, string|int|float|bool> $daten
      *
-     * @return array{type: string, payload: array<string, string|array<string, string>>}
+     * @return array{type: string, payload: array<string, string|array<string, string|int|float|bool>>}
      */
     public function ereignisNutzdaten(Request $request, string $name, array $daten): array
     {
@@ -220,7 +224,7 @@ final class UmamiZaehler
     public function melde(Request $request, Response $response): void
     {
         try {
-            if (!$this->istAktiv() || $this->cache->hasItem(self::PAUSE_SCHLUESSEL)) {
+            if (!$this->istAktiv()) {
                 return;
             }
 
@@ -230,6 +234,11 @@ final class UmamiZaehler
             } elseif ($this->zaehlt($request, $response)) {
                 $nutzdaten = $this->nutzdaten($request, $response);
             } else {
+                return;
+            }
+
+            // Erst jetzt: Für alles, was ohnehin nicht gemeldet wird, wäre der Cache-Zugriff (etwa bei Redis) unnötig
+            if ($this->cache->hasItem(self::PAUSE_SCHLUESSEL)) {
                 return;
             }
 
@@ -291,6 +300,12 @@ final class UmamiZaehler
         }
 
         $this->logger->warning($meldung, $kontext);
+    }
+
+    /** Werte, die Umami als Ereignisdaten annimmt; leere Texte und nicht endliche Zahlen (NAN, INF) fallen weg */
+    private static function istEreigniswert(mixed $wert): bool
+    {
+        return (\is_string($wert) && '' !== $wert) || \is_int($wert) || \is_bool($wert) || (\is_float($wert) && is_finite($wert));
     }
 
     /** IPv4 auf /24, IPv6 auf /48 gekürzt; ungültige oder fehlende Adressen werden nicht übermittelt */

@@ -7,6 +7,13 @@
 - Kein Fehler beim Melden dringt mehr aus `kernel.terminate` nach außen, etwa eine `ConflictingHeadersException` bei widersprüchlichen Proxy-Headern.
 - Der Seitentitel wird nur noch aus dem Kopf der Seite gelesen, auch bei `<title>` mit Attributen; der `<title>` eines SVG-Icons gilt nicht mehr als Seitentitel.
 - README: Hinweis, dass Turbo 8 vorab geladene Seitenwechsel ohne neue Anfrage anzeigt und diese deshalb nicht gezählt werden.
+- Meldungen laufen über `http_client.transport` statt `http_client`: Ein global gesetztes `retry_failed` wiederholt sie nicht mehr und hebelt so den Timeout von 2 Sekunden nicht aus. Nebenwirkung: Was eine Anwendung an `http_client` hängt (eigene Decorators, ein in Tests ersetzter `http_client`, das HTTP-Panel des Profilers), sieht die Meldungen an Umami nicht mehr; `mock_response_factory` wirkt weiterhin.
+- Warnungen laufen über den eigenen Monolog-Kanal `umami`.
+- Smartphones der Marke Cubot („CUBOT …“ im User-Agent) gelten nicht mehr als Bot.
+- Ereignisse übermitteln auch Zahlen und Wahrheitswerte als Eigenschaften; bisher fielen sie stillschweigend weg.
+- `umami.url` und `umami.website_id` sind Textknoten: `~` schaltet die Zählung aus, statt den Dienst mit einem TypeError zu zerbrechen; andere Typen fallen beim Bauen des Containers auf.
+- Die Pause wird erst im Cache nachgeschlagen, wenn eine Anfrage überhaupt gemeldet würde.
+- README: Umami 2.10 oder neuer (besser ab 2.17, weil 2.16.x das Land falsch setzt), HTTPS als Voraussetzung, Zählung nachgeladener HTML-Fragmente, Ereignisse nur bei `GET`, Beispiel für einen Monolog-Handler.
 
 ## 1.0.0 – 2026-12-04
 

@@ -25,11 +25,11 @@ final class UmamiBundle extends AbstractBundle
     {
         $definition->rootNode()
             ->children()
-                ->scalarNode('url')
+                ->stringNode('url')
                     ->info('Adresse der Umami-Instanz, z. B. https://umami.example.org; leer = Zählung aus')
                     ->defaultValue('%env(string:default::UMAMI_URL)%')
                 ->end()
-                ->scalarNode('website_id')
+                ->stringNode('website_id')
                     ->info('ID der Website in Umami; leer = Zählung aus')
                     ->defaultValue('%env(string:default::UMAMI_WEBSITE_ID)%')
                 ->end()
@@ -49,13 +49,17 @@ final class UmamiBundle extends AbstractBundle
         $container->services()
             ->set(UmamiZaehler::class)
                 ->args([
-                    service('http_client'),
+                    // Der Transport ohne die Decorators von http_client: Ein global gesetztes retry_failed würde bei einem
+                    // Umami-Ausfall sonst mehrfach mit Wartezeiten wiederholen und die 2 Sekunden Timeout aushebeln
+                    service('http_client.transport'),
                     service('logger'),
                     service('cache.app'),
                     $config['url'],
                     $config['website_id'],
                     $config['query_parameters'],
                 ])
+                // Eigener Kanal, damit sich die Warnungen mit Monolog gezielt ausgeben lassen; ohne Monolog wirkungslos
+                ->tag('monolog.logger', ['channel' => 'umami'])
             ->set(SeitenaufrufListener::class)
                 ->args([service(UmamiZaehler::class)])
                 ->tag('kernel.event_listener', ['event' => KernelEvents::TERMINATE]);

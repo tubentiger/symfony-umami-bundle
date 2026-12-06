@@ -20,10 +20,13 @@ final class TestKernel extends Kernel
     use MicroKernelTrait;
 
     /**
-     * @param array<string, mixed> $umami Konfiguration unter „umami:“; leer = Vorgaben des Bundles (Umgebungsvariablen)
+     * @param array<string, mixed> $umami      Konfiguration unter „umami:“; leer = Vorgaben des Bundles (Umgebungsvariablen)
+     * @param array<string, mixed> $httpClient Zusätzliche Konfiguration unter „framework.http_client:“
      */
-    public function __construct(private readonly array $umami = [])
-    {
+    public function __construct(
+        private readonly array $umami = [],
+        private readonly array $httpClient = [],
+    ) {
         parent::__construct('test', false);
     }
 
@@ -41,12 +44,17 @@ final class TestKernel extends Kernel
     /** Je Prozess und Konfiguration ein eigener Ordner: ohne Debug-Modus würde ein alter Container nie neu gebaut */
     public function getCacheDir(): string
     {
-        return self::arbeitsordner().'/'.md5(serialize($this->umami)).'/cache';
+        return self::arbeitsordner().'/'.$this->konfigurationsHash().'/cache';
     }
 
     public function getLogDir(): string
     {
-        return self::arbeitsordner().'/'.md5(serialize($this->umami)).'/log';
+        return self::arbeitsordner().'/'.$this->konfigurationsHash().'/log';
+    }
+
+    private function konfigurationsHash(): string
+    {
+        return md5(serialize([$this->umami, $this->httpClient]));
     }
 
     public static function arbeitsordner(): string
@@ -67,7 +75,7 @@ final class TestKernel extends Kernel
             'http_method_override' => false,
             'handle_all_throwables' => true,
             'php_errors' => ['log' => true],
-            'http_client' => ['mock_response_factory' => UmamiAttrappe::class],
+            'http_client' => ['mock_response_factory' => UmamiAttrappe::class, ...$this->httpClient],
         ]);
 
         if ([] !== $this->umami) {

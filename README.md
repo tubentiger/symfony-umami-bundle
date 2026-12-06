@@ -19,6 +19,8 @@ Gezählt wird nur, was nach einem Menschen im Browser aussieht:
 - kein offensichtlicher Bot (User-Agent); den Rest filtert Umami selbst,
 - Fetch-Metadaten, die jeder aktuelle Browser selbst setzt: `Sec-Fetch-Mode: navigate` oder `Sec-Fetch-Site: same-origin`, dazu `Accept-Language`. Bots mit gefälschter Browser-Kennung senden diese Header meist nicht.
 
+Abrufe von der eigenen Seite zählen auch dann, wenn sie nur einen Teil der Seite nachladen und mit `text/html` antworten, etwa ein Turbo-Frame mit `src` oder ein HTMX-Fragment: jeweils als eigener Seitenaufruf unter der Adresse des Fragments. Turbo-Streams (`text/vnd.turbo-stream.html`) und JSON zählen nicht.
+
 Do Not Track (`DNT: 1`) und Global Privacy Control (`Sec-GPC: 1`) gelten als Widerspruch: Solche Aufrufe werden nicht gemeldet.
 
 Antwortet Umami nicht innerhalb von 2 Sekunden, mit einem Serverfehler (5xx) oder mit 429, schreibt das Bundle eine Warnung ins Log und pausiert die Zählung für 60 Sekunden (in `cache.app`), damit ein Ausfall von Umami keine PHP-Worker blockiert. Unter PHP-FPM ist die Seite zu diesem Zeitpunkt schon beim Besucher; bei anderen Laufzeiten kann die Meldung die Antwort um höchstens diese 2 Sekunden verzögern.
@@ -27,8 +29,12 @@ Lehnt Umami dagegen nur eine einzelne Meldung ab (4xx, etwa wegen eines Referrer
 
 ## Voraussetzungen
 
-- PHP 8.4 oder neuer, Symfony 7.4 oder 8 mit FrameworkBundle (das Bundle nutzt die Dienste `http_client`, `cache.app` und `logger`)
-- eine Umami-Instanz mit der Schnittstelle `POST /api/send`. Gekürzte IP und User-Agent stehen in den Nutzdaten; den User-Agent sendet das Bundle zusätzlich als Header, weil ältere Umami-Versionen ihn nur dort lesen.
+- PHP 8.4 oder neuer, Symfony 7.4 oder 8 mit FrameworkBundle. Das Bundle nutzt `cache.app`, `logger` und den HTTP-Transport `http_client.transport`, also den HTTP-Client ohne die Decorators von `http_client`: Ein global gesetztes `retry_failed` wiederholt Meldungen an Umami nicht. Global gesetzte `default_options` wie Header gelten dagegen auch für die Meldungen.
+- Umami 2.10 oder neuer, besser 2.17 oder neuer (laut Quelltext von Umami, nicht an jeder Version ausprobiert):
+  - Erst ab 2.10 übernimmt Umami die gekürzte IP aus den Nutzdaten (`payload.ip`). Ältere Versionen nehmen die Adresse des anfragenden Servers, dann hätten alle Besucher dieselbe IP.
+  - Den User-Agent liest Umami erst ab 2.16 aus den Nutzdaten, deshalb sendet ihn das Bundle zusätzlich als Header.
+  - In 2.16 und 2.16.1 setzt Umami das Land auf den User-Agent aus den Nutzdaten (`const country = payload?.userAgent || location?.country`); 2.17 hat das behoben.
+- HTTPS: Fetch-Metadaten (`Sec-Fetch-*`) senden Browser nur an sichere Ursprünge. Über reines HTTP zählt das Bundle nichts, außer lokal über `localhost`.
 - Läuft die Anwendung hinter einem Reverse Proxy, muss `framework.trusted_proxies` gesetzt sein. Sonst sieht Symfony die Adresse des Proxys statt der des Besuchers.
 - Seiten sollten nicht öffentlich gecacht werden (z. B. `Cache-Control: no-cache, private`, der Symfony-Standard). Liefert ein Browser- oder Proxy-Cache die Seite aus, kommt der Aufruf nicht beim Server an und wird nicht gezählt.
 
@@ -76,7 +82,18 @@ umami:
     query_parameters: [utm_source, utm_medium, utm_campaign, seite]
 ```
 
-Die Warnungen bei einem Fehler haben das Level `warning`. Die übliche Monolog-Konfiguration für `prod` (`fingers_crossed` mit `action_level: error`) gibt sie nicht aus; ob Aufrufe ankommen, zeigt dann nur Umami selbst, z. B. unter „Realtime“.
+Die Warnungen bei einem Fehler haben das Level `warning` und laufen über den Monolog-Kanal `umami`. Die übliche Monolog-Konfiguration für `prod` (`fingers_crossed` mit `action_level: error`) gibt sie nicht aus; ob Aufrufe ankommen, zeigt dann nur Umami selbst, z. B. unter „Realtime“. Mit einem eigenen Handler für den Kanal landen sie trotzdem im Log:
+
+```yaml
+# config/packages/prod/monolog.yaml
+monolog:
+    handlers:
+        umami:
+            type: stream
+            path: '%kernel.logs_dir%/umami.log'
+            level: warning
+            channels: [umami]
+```
 
 ## Turbo und Vorab-Laden
 
@@ -105,7 +122,7 @@ public function weiter(Request $request): Response
 }
 ```
 
-Ereignisse werden auch bei Weiterleitungen gemeldet (Status unter 400), sonst gelten dieselben Regeln wie für Seitenaufrufe. In Umami erscheinen sie unter „Events“ mit ihren Eigenschaften.
+Ereignisse werden auch bei Weiterleitungen gemeldet (Status unter 400), sonst gelten dieselben Regeln wie für Seitenaufrufe, insbesondere nur bei `GET`: Ein Formular, das per `POST` abgeschickt wird, meldet kein Ereignis. Eigenschaften dürfen Texte, Zahlen oder Wahrheitswerte sein; leere Texte fallen weg. In Umami erscheinen Ereignisse unter „Events“ mit ihren Eigenschaften.
 
 ## Widerspruchssignal
 

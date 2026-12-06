@@ -2,12 +2,15 @@
 
 declare(strict_types=1);
 
+use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
+use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpKernel\KernelEvents;
 use Tubentiger\UmamiBundle\EventListener\SeitenaufrufListener;
 use Tubentiger\UmamiBundle\Tests\Fixtures\TestKernel;
 use Tubentiger\UmamiBundle\Tests\Fixtures\UmamiAttrappe;
+use Tubentiger\UmamiBundle\UmamiBundle;
 use Tubentiger\UmamiBundle\UmamiZaehler;
 
 /** Aufruf von /seite, wie ihn ein Browser beim Öffnen einer Seite schickt */
@@ -150,4 +153,36 @@ test('eine leere Liste in „umami.query_parameters“ entfernt den Query-String
     $ergebnis = aufrufen($kernel, browserAufruf('?utm_source=newsletter&seite=2'));
 
     expect($ergebnis['anfragen'][0]['nutzdaten']['payload']['url'])->toBe('/seite');
+});
+
+test('ein global gesetztes retry_failed wiederholt Meldungen an Umami nicht', function () {
+    umgebungSetzen('https://umami.example.org', 'website-aus-der-umgebung');
+    $kernel = new TestKernel(httpClient: ['default_options' => ['retry_failed' => ['max_retries' => 2, 'delay' => 0]]]);
+    $kernel->boot();
+    $kernel->getContainer()->get('test.service_container')->get(UmamiAttrappe::class)->status = 502;
+
+    $ergebnis = aufrufen($kernel, browserAufruf());
+
+    expect($ergebnis['anfragen'])->toHaveCount(1);
+});
+
+test('„url: ~“ in der Konfiguration schaltet die Zählung aus, statt den Dienst zu zerbrechen', function () {
+    $ergebnis = aufrufen(new TestKernel(['url' => null, 'website_id' => 'website']), browserAufruf());
+
+    expect($ergebnis['status'])->toBe(200)
+        ->and($ergebnis['zaehler']->istAktiv())->toBeFalse()
+        ->and($ergebnis['anfragen'])->toBe([]);
+});
+
+test('eine Adresse, die kein Text ist, fällt schon beim Bauen des Containers auf', function () {
+    (new TestKernel(['url' => 8080, 'website_id' => 'website']))->boot();
+})->throws(InvalidConfigurationException::class);
+
+test('die Warnungen laufen über den Monolog-Kanal „umami“', function () {
+    $builder = new ContainerBuilder();
+    $builder->setParameter('kernel.environment', 'test');
+    $builder->setParameter('kernel.build_dir', TestKernel::arbeitsordner());
+    (new UmamiBundle())->getContainerExtension()?->load([[]], $builder);
+
+    expect($builder->getDefinition(UmamiZaehler::class)->getTag('monolog.logger'))->toBe([['channel' => 'umami']]);
 });
