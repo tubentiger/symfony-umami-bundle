@@ -1,6 +1,6 @@
 # Changelog
 
-## Unveröffentlicht
+## 1.1.0 – 2026-12-06
 
 - Query-Parameter in Adresse und Referrer werden vor der Übermittlung entfernt, außer den erlaubten (Vorgabe: `utm_source`, `utm_medium`, `utm_campaign`, `utm_term`, `utm_content`; einstellbar über `umami.query_parameters`). Bisher ging der vollständige Query-String an Umami.
 - Lehnt Umami eine einzelne Meldung ab (4xx), pausiert die Zählung nicht mehr, sondern warnt höchstens einmal pro Minute; die Pause gibt es nur noch bei Zeitüberschreitung, Verbindungsfehlern, 5xx und 429. Vorher konnte eine präparierte Anfrage (etwa mit `Referer: http://1.2.3.999/`) die Zählung jeweils für 60 Sekunden abschalten.
