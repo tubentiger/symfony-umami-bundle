@@ -17,7 +17,8 @@ Gezählt wird nur, was nach einem Menschen im Browser aussieht:
 - `GET`, Status 2xx, `Content-Type: text/html`, Pfad beginnt nicht mit `/_` (Profiler, Debug-Toolbar),
 - kein Vorab-Laden (`Sec-Purpose`, `X-Sec-Purpose` oder `Purpose` mit `prefetch`/`prerender`),
 - kein offensichtlicher Bot (User-Agent); den Rest filtert Umami selbst,
-- Fetch-Metadaten, die jeder aktuelle Browser selbst setzt: `Sec-Fetch-Mode: navigate` oder `Sec-Fetch-Site: same-origin`, dazu `Accept-Language`. Bots mit gefälschter Browser-Kennung senden diese Header meist nicht.
+- Fetch-Metadaten, die jeder aktuelle Browser selbst setzt: `Sec-Fetch-Mode: navigate` oder `Sec-Fetch-Site: same-origin`, dazu `Accept-Language`. Bots mit gefälschter Browser-Kennung senden diese Header meist nicht,
+- auf Wunsch nur bestimmte Sprachen in `Accept-Language` (`languages`, siehe Konfiguration).
 
 Abrufe von der eigenen Seite zählen auch dann, wenn sie nur einen Teil der Seite nachladen und mit `text/html` antworten, etwa ein Turbo-Frame mit `src` oder ein HTMX-Fragment: jeweils als eigener Seitenaufruf unter der Adresse des Fragments. Turbo-Streams (`text/vnd.turbo-stream.html`) und JSON zählen nicht.
 
@@ -82,6 +83,15 @@ umami:
     query_parameters: [utm_source, utm_medium, utm_campaign, seite]
 ```
 
+Manche Scraper ahmen den kompletten Header-Satz von Chrome nach, Fetch-Metadaten eingeschlossen, führen aber kein Skript aus. Auf einer deutschsprachigen Website machten sie in einem Vergleich mit dem Umami-Skript rund 95 % der Server-Zählung aus, fast alle mit `en-US` als einziger Sprache. Richtet sich eine Website an Leser bestimmter Sprachen, zählt mit `languages` nur, wer mindestens eine davon in `Accept-Language` angibt, an beliebiger Stelle der Liste (`en-GB,en;q=0.9,de;q=0.8` zählt bei `de`, `de;q=0` nicht):
+
+```yaml
+umami:
+    languages: [de]
+```
+
+Angegeben werden Hauptsprachen ohne Region (`de`, nicht `de-DE`); `de` umfasst auch `de-AT` und `de-CH`. Ohne `languages` zählt jede Sprache. Die Kehrseite: Wer die Seite mit einem Browser liest, der keine der Sprachen nennt, wird nicht gezählt.
+
 Die Warnungen bei einem Fehler haben das Level `warning` und laufen über den Monolog-Kanal `umami`. Die übliche Monolog-Konfiguration für `prod` (`fingers_crossed` mit `action_level: error`) gibt sie nicht aus; ob Aufrufe ankommen, zeigt dann nur Umami selbst, z. B. unter „Realtime“. Mit einem eigenen Handler für den Kanal landen sie trotzdem im Log:
 
 ```yaml
@@ -132,6 +142,22 @@ Ereignisse werden auch bei Weiterleitungen gemeldet (Status unter 400), sonst ge
 use Tubentiger\UmamiBundle\Widerspruchssignal;
 
 new TwigFunction('statistik_widerspruch', Widerspruchssignal::liegtVor(...));
+```
+
+## Dieselbe Prüfung an anderer Stelle
+
+`UmamiZaehler::istBesuch($request)` sagt, ob eine Anfrage nach einem Menschen im Browser aussieht: `GET`, kein Vorab-Laden, kein Bot, Fetch-Metadaten, Sprache wie unter `languages` eingestellt, kein Widerspruchssignal. Status und Inhalt der Antwort prüft sie nicht. Die Prüfung gilt auch, wenn die Zählung aus ist, etwa für einen eigenen Aufrufzähler:
+
+```php
+use Tubentiger\UmamiBundle\UmamiZaehler;
+
+public function artikel(Request $request, UmamiZaehler $umamiZaehler): Response
+{
+    if ($umamiZaehler->istBesuch($request)) {
+        $this->aufrufzaehler->zaehlen($artikel);
+    }
+    // …
+}
 ```
 
 ## Datenschutz

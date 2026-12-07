@@ -6,6 +6,7 @@ namespace Tubentiger\UmamiBundle;
 
 use Psr\Cache\CacheItemPoolInterface;
 use Psr\Log\LoggerInterface;
+use Symfony\Component\HttpFoundation\AcceptHeader;
 use Symfony\Component\HttpFoundation\IpUtils;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -60,8 +61,13 @@ final class UmamiZaehler
      */
     private const array VORAB_HEADER = ['X-Sec-Purpose', 'Sec-Purpose', 'Purpose'];
 
+    /** @var list<string> Hauptsprachen in Kleinbuchstaben; leer = jede Sprache */
+    private readonly array $sprachen;
+
     /**
      * @param list<string> $erlaubteParameter Query-Parameter, die in Adresse und Referrer erhalten bleiben
+     * @param list<string> $sprachen          Hauptsprachen (z. B. „de“), von denen Accept-Language mindestens eine
+     *                                        enthalten muss; leer = jede Sprache
      */
     public function __construct(
         private readonly HttpClientInterface $httpClient,
@@ -70,7 +76,9 @@ final class UmamiZaehler
         private readonly string $umamiUrl,
         private readonly string $websiteId,
         private readonly array $erlaubteParameter = self::KAMPAGNEN_PARAMETER,
+        array $sprachen = [],
     ) {
+        $this->sprachen = array_values(array_filter(array_map(static fn (string $sprache): string => strtolower(trim($sprache)), $sprachen)));
     }
 
     /**
@@ -144,8 +152,15 @@ final class UmamiZaehler
      * - eine Navigation (Sec-Fetch-Mode: navigate: Link, Eingabe der Adresse, Neuladen) oder
      * - ein Abruf von der eigenen Seite (Sec-Fetch-Site: same-origin, etwa ein Seitenwechsel mit Turbo),
      * jeweils mit Sprachangabe (Accept-Language). Safari sendet die Header seit 16.4 (2023).
+     *
+     * Manche Scraper ahmen den kompletten Header-Satz von Chrome nach, Fetch-Metadaten eingeschlossen, führen aber
+     * kein Skript aus (im Vergleich 12/2026 rund 95 % der Server-Zählung, fast alle mit „en-US“ als einziger Sprache).
+     * Sind Sprachen vorgegeben (umami.languages), zählt deshalb nur, wer mindestens eine davon in Accept-Language hat.
+     *
+     * Öffentlich, damit die Anwendung dieselbe Prüfung auch an anderer Stelle nutzen kann, etwa für einen eigenen
+     * Aufrufzähler; sie gilt unabhängig davon, ob die Zählung aktiv ist.
      */
-    private function istBesuch(Request $request): bool
+    public function istBesuch(Request $request): bool
     {
         if (!$request->isMethod('GET') || Widerspruchssignal::liegtVor($request)) {
             return false;
@@ -167,7 +182,27 @@ final class UmamiZaehler
         $vomBrowser = 'navigate' === strtolower((string) $request->headers->get('Sec-Fetch-Mode'))
             || 'same-origin' === strtolower((string) $request->headers->get('Sec-Fetch-Site'));
 
-        return $vomBrowser && '' !== trim((string) $request->headers->get('Accept-Language'));
+        return $vomBrowser && '' !== trim((string) $request->headers->get('Accept-Language')) && $this->spricht($request);
+    }
+
+    /**
+     * Ob Accept-Language eine der vorgegebenen Hauptsprachen enthält, an beliebiger Stelle; „de;q=0“ lehnt Deutsch ab.
+     */
+    private function spricht(Request $request): bool
+    {
+        if ([] === $this->sprachen) {
+            return true;
+        }
+
+        foreach (AcceptHeader::fromString($request->headers->get('Accept-Language'))->all() as $eintrag) {
+            $hauptsprache = strtolower(explode('-', str_replace('_', '-', $eintrag->getValue()), 2)[0]);
+
+            if ($eintrag->getQuality() > 0 && \in_array($hauptsprache, $this->sprachen, true)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

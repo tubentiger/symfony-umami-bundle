@@ -255,6 +255,45 @@ test('zählt nur Abrufe, die nach Browser aussehen: Navigation oder Abruf von de
     'Smartphone von Cubot (kein Bot)' => [['HTTP_USER_AGENT' => 'Mozilla/5.0 (Linux; Android 10; CUBOT X30) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36'], true],
 ]);
 
+test('ohne vorgegebene Sprachen zählt jede Sprachangabe', function () {
+    ($this->zaehler)()->melde(seitenaufruf('/', ['HTTP_ACCEPT_LANGUAGE' => 'en-US,en;q=0.9']), htmlSeite());
+
+    expect($this->anfragen)->toHaveCount(1);
+});
+
+test('mit vorgegebenen Sprachen zählt nur, wer eine davon in Accept-Language hat, an beliebiger Stelle', function (string $acceptLanguage, bool $gezaehlt) {
+    $zaehler = new UmamiZaehler(new MockHttpClient(function () {
+        $this->anfragen[] = true;
+
+        return new MockResponse('{}');
+    }), $this->logger, $this->cache, 'https://umami.example', 'x', sprachen: ['de']);
+
+    $zaehler->melde(seitenaufruf('/', ['HTTP_ACCEPT_LANGUAGE' => $acceptLanguage]), htmlSeite());
+
+    expect($this->anfragen)->toHaveCount($gezaehlt ? 1 : 0);
+})->with([
+    'Deutsch' => ['de-DE,de;q=0.9,en;q=0.8', true],
+    'Deutsch ohne Region' => ['de', true],
+    'Österreich' => ['de-AT', true],
+    'Deutsch an späterer Stelle' => ['en-GB,en;q=0.9,de;q=0.8', true],
+    'Großschreibung und Unterstrich' => ['DE_ch', true],
+    'nur Englisch (Scraper mit Chrome-Kennung)' => ['en-US,en;q=0.9', false],
+    'Chinesisch' => ['zh-CN', false],
+    'Deutsch ausdrücklich abgelehnt (q=0)' => ['en-US,de;q=0', false],
+    'Platzhalter' => ['*', false],
+    'andere Sprache mit gleichem Anfang' => ['del', false],
+]);
+
+test('istBesuch() ist öffentlich und prüft dasselbe, auch wenn die Zählung aus ist', function () {
+    $zaehler = new UmamiZaehler(new MockHttpClient(), $this->logger, $this->cache, '', '', sprachen: ['de']);
+
+    expect($zaehler->istAktiv())->toBeFalse()
+        ->and($zaehler->istBesuch(seitenaufruf()))->toBeTrue()
+        ->and($zaehler->istBesuch(seitenaufruf('/', ['HTTP_ACCEPT_LANGUAGE' => 'en-US,en;q=0.9'])))->toBeFalse()
+        ->and($zaehler->istBesuch(seitenaufruf('/', ['HTTP_SEC_FETCH_MODE' => '', 'HTTP_SEC_FETCH_SITE' => ''])))->toBeFalse()
+        ->and($zaehler->istBesuch(seitenaufruf('/', ['HTTP_DNT' => '1'])))->toBeFalse();
+});
+
 test('auch Klick-Ereignisse zählen nur bei Navigation im Browser', function () {
     $klick = seitenaufruf('/weiter/beispiel', ['HTTP_SEC_FETCH_MODE' => '', 'HTTP_SEC_FETCH_SITE' => '']);
     UmamiZaehler::ereignisAnmelden($klick, 'Ausgangslink');

@@ -38,11 +38,21 @@ final class UmamiBundle extends AbstractBundle
                     ->stringPrototype()->end()
                     ->defaultValue(UmamiZaehler::KAMPAGNEN_PARAMETER)
                 ->end()
+                ->arrayNode('languages')
+                    ->info('Hauptsprachen wie „de“: gezählt wird nur, wer mindestens eine davon in Accept-Language angibt; leer = jede Sprache')
+                    ->stringPrototype()
+                        ->validate()
+                            ->ifTrue(static fn (string $sprache): bool => 1 !== preg_match('/^[a-z]{2,3}$/i', $sprache))
+                            ->thenInvalid('Erwartet wird eine Hauptsprache ohne Region, etwa „de“ statt „de-DE“; erhalten: %s')
+                        ->end()
+                    ->end()
+                    ->defaultValue([])
+                ->end()
             ->end();
     }
 
     /**
-     * @param array{url: string, website_id: string, query_parameters: list<string>} $config
+     * @param array{url: string, website_id: string, query_parameters: list<string>, languages: list<string>} $config
      */
     public function loadExtension(array $config, ContainerConfigurator $container, ContainerBuilder $builder): void
     {
@@ -57,6 +67,7 @@ final class UmamiBundle extends AbstractBundle
                     $config['url'],
                     $config['website_id'],
                     $config['query_parameters'],
+                    $config['languages'],
                 ])
                 // Eigener Kanal, damit sich die Warnungen mit Monolog gezielt ausgeben lassen; ohne Monolog wirkungslos
                 ->tag('monolog.logger', ['channel' => 'umami'])

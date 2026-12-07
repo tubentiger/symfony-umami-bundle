@@ -155,6 +155,30 @@ test('eine leere Liste in „umami.query_parameters“ entfernt den Query-String
     expect($ergebnis['anfragen'][0]['nutzdaten']['payload']['url'])->toBe('/seite');
 });
 
+test('„umami.languages“ zählt nur Browser, die eine der Sprachen angeben', function () {
+    $kernel = new TestKernel(['url' => 'https://umami.example.org', 'website_id' => 'website', 'languages' => ['de']]);
+    $englisch = browserAufruf();
+    $englisch->headers->set('Accept-Language', 'en-US,en;q=0.9');
+
+    aufrufen($kernel, $englisch);
+    $ergebnis = aufrufen($kernel, browserAufruf());
+
+    expect($ergebnis['anfragen'])->toHaveCount(1)
+        ->and($ergebnis['anfragen'][0]['nutzdaten']['payload']['language'])->toBe('de-DE');
+});
+
+test('ohne „umami.languages“ zählt jede Sprache', function () {
+    umgebungSetzen('https://umami.example.org', 'website-aus-der-umgebung');
+    $englisch = browserAufruf();
+    $englisch->headers->set('Accept-Language', 'en-US,en;q=0.9');
+
+    expect(aufrufen(new TestKernel(), $englisch)['anfragen'])->toHaveCount(1);
+});
+
+test('„umami.languages“ erwartet Hauptsprachen ohne Region', function (string $sprache) {
+    (new TestKernel(['url' => 'https://umami.example.org', 'website_id' => 'website', 'languages' => [$sprache]]))->boot();
+})->with(['de-DE', 'de_DE', '', '*'])->throws(InvalidConfigurationException::class);
+
 test('ein global gesetztes retry_failed wiederholt Meldungen an Umami nicht', function () {
     umgebungSetzen('https://umami.example.org', 'website-aus-der-umgebung');
     $kernel = new TestKernel(httpClient: ['default_options' => ['retry_failed' => ['max_retries' => 2, 'delay' => 0]]]);

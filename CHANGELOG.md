@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.0 – 2026-12-07
+
+- Neue Einstellung `umami.languages` (Vorgabe: leer, also jede Sprache): Mit z. B. `[de]` zählt nur, wer mindestens eine der Hauptsprachen in `Accept-Language` angibt, an beliebiger Stelle und mit Qualität über 0. Gedacht gegen Scraper, die den Header-Satz von Chrome samt Fetch-Metadaten nachahmen und fast immer nur `en-US` senden. Sprachen mit Region (`de-DE`) lehnt die Konfiguration ab.
+- `UmamiZaehler::istBesuch()` ist öffentlich, damit die Anwendung dieselbe Prüfung auch an anderer Stelle nutzen kann, etwa für einen eigenen Aufrufzähler.
+
 ## 1.1.0 – 2026-12-06
 
 - Query-Parameter in Adresse und Referrer werden vor der Übermittlung entfernt, außer den erlaubten (Vorgabe: `utm_source`, `utm_medium`, `utm_campaign`, `utm_term`, `utm_content`; einstellbar über `umami.query_parameters`). Bisher ging der vollständige Query-String an Umami.
